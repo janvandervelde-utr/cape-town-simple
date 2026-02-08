@@ -1,0 +1,338 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Cloud, Sun, CloudRain, Zap, Newspaper, MapPin, Loader2, Info, AlertTriangle, RefreshCw, ExternalLink, Coins, ArrowRightLeft } from 'lucide-react';
+
+const App = () => {
+  const [weather, setWeather] = useState(null);
+  const [news, setNews] = useState([]);
+  const [exchangeRate, setExchangeRate] = useState(null);
+  const [weatherLoading, setWeatherLoading] = useState(true);
+  const [newsLoading, setNewsLoading] = useState(true);
+  const [rateLoading, setRateLoading] = useState(true);
+  const [weatherError, setWeatherError] = useState(null);
+  const [newsError, setNewsError] = useState(null);
+  const [rateError, setRateError] = useState(null);
+
+  const apiKey = ""; // De API-sleutel wordt automatisch verwerkt door de omgeving
+
+  // Verplichte helper functie voor exponential backoff
+  const fetchWithRetry = useCallback(async (url, options, retries = 5) => {
+    const delays = [1000, 2000, 4000, 8000, 16000];
+    for (let i = 0; i <= retries; i++) {
+      try {
+        const response = await fetch(url, options);
+        if (response.status === 401 || response.status === 403) {
+          throw new Error("AUTH_ERROR");
+        }
+        if (!response.ok) throw new Error(`HTTP_ERROR_${response.status}`);
+        return await response.json();
+      } catch (err) {
+        if (err.message === "AUTH_ERROR" || i === retries) throw err;
+        await new Promise(resolve => setTimeout(resolve, delays[i]));
+      }
+    }
+  }, []);
+
+  const getWeatherIcon = (code) => {
+    if (code <= 3) return <Sun className="text-yellow-500" size={32} />;
+    if (code <= 48) return <Cloud className="text-gray-400" size={32} />;
+    return <CloudRain className="text-blue-500" size={32} />;
+  };
+
+  const fetchWeather = async () => {
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const data = await fetchWithRetry(
+        "https://api.open-meteo.com/v1/forecast?latitude=-33.9258&longitude=18.4232&daily=temperature_2m_max,temperature_2m_min,weathercode&timezone=Africa/Johannesburg"
+      );
+      if (data?.daily) {
+        setWeather(data.daily);
+      }
+    } catch (err) {
+      setWeatherError("Weersverwachting tijdelijk niet beschikbaar.");
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
+
+  const fetchExchangeRate = async () => {
+    setRateLoading(true);
+    setRateError(null);
+    try {
+      const data = await fetchWithRetry("https://api.frankfurter.app/latest?from=EUR&to=ZAR");
+      if (data?.rates?.ZAR) {
+        setExchangeRate(data.rates.ZAR);
+      }
+    } catch (err) {
+      setRateError("Koers niet beschikbaar.");
+    } finally {
+      setRateLoading(false);
+    }
+  };
+
+  const fetchNews = async () => {
+    setNewsLoading(true);
+    setNewsError(null);
+    try {
+      // Prompt aangepast om specifiek IOL te targeten
+      const newsPrompt = "Ga naar https://iol.co.za/news/south-africa/western-cape/ en identificeer de 3 meest recente nieuwsartikelen bovenaan de pagina. Geef voor elk item de titel en een korte samenvatting van één zin. Formatteer het resultaat strikt als een JSON array van objecten met de velden 'title' en 'summary'.";
+      
+      const data = await fetchWithRetry(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: newsPrompt }] }],
+            tools: [{ "google_search": {} }],
+            generationConfig: { 
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    title: { type: "STRING" },
+                    summary: { type: "STRING" }
+                  },
+                  required: ["title", "summary"]
+                }
+              }
+            }
+          })
+        }
+      );
+
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (rawText) {
+        const parsedNews = JSON.parse(rawText.trim());
+        setNews(Array.isArray(parsedNews) ? parsedNews : []);
+      }
+    } catch (err) {
+      console.error("News fetch error:", err);
+      // Fallback nieuws bij fouten blijft behouden
+      setNews([
+        { title: "IOL Western Cape (Handmatige link)", summary: "Bezoek iol.co.za/news/south-africa/western-cape/ voor de laatste updates." },
+        { title: "Nieuws tijdelijk niet beschikbaar", summary: "Er is een probleem met het ophalen van de live feed." },
+        { title: "Check News24 of Cape Argus", summary: "Alternatieve bronnen zijn beschikbaar via de links onderaan." }
+      ]);
+      if (err.message === "AUTH_ERROR") {
+        setNewsError("Live nieuws via AI beperkt (Auth). Toont algemeen nieuws.");
+      } else {
+        setNewsError("Probleem met ophalen IOL nieuws.");
+      }
+    } finally {
+      setNewsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchWeather();
+    fetchNews();
+    fetchExchangeRate();
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 font-sans text-slate-800">
+      <header className="max-w-6xl mx-auto mb-8 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
+        <div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Kaapstad Dashboard</h1>
+          <p className="text-slate-500 flex items-center gap-1 mt-1 font-medium">
+            <MapPin size={16} className="text-red-500" /> Western Cape, Zuid-Afrika
+          </p>
+        </div>
+        <div className="text-right flex items-center gap-3">
+          <span className="text-xs font-bold text-slate-400 bg-white px-4 py-2 rounded-full border border-slate-200 shadow-sm">
+            {new Date().toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' })}
+          </span>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        <section className="lg:col-span-2 space-y-6">
+          {/* Weersectie */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-blue-50/20">
+              <h2 className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                <Cloud className="text-blue-500" /> Weersverwachting
+              </h2>
+              <button onClick={fetchWeather} className="p-2 hover:bg-white rounded-full transition-all text-slate-400 hover:text-blue-500 border border-transparent hover:border-blue-100">
+                <RefreshCw size={18} className={weatherLoading ? "animate-spin" : ""} />
+              </button>
+            </div>
+            <div className="p-6">
+              {weatherLoading ? (
+                <div className="flex flex-col items-center justify-center py-12 space-y-3">
+                  <Loader2 className="animate-spin text-blue-500" size={32} />
+                  <p className="text-sm text-slate-400">Weer ophalen...</p>
+                </div>
+              ) : weatherError ? (
+                <div className="bg-red-50 text-red-600 p-4 rounded-2xl flex items-center gap-3">
+                  <AlertTriangle size={20} /> <p className="text-sm font-medium">{weatherError}</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-3">
+                  {weather && weather.time.map((date, i) => (
+                    <div key={date} className="flex flex-col items-center p-4 rounded-2xl bg-slate-50 border border-slate-100 transition-all hover:bg-blue-50 hover:border-blue-200 group">
+                      <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                        {new Date(date).toLocaleDateString('nl-NL', { weekday: 'short' })}
+                      </span>
+                      <div className="my-3 transform group-hover:scale-110 transition-transform duration-300">
+                        {getWeatherIcon(weather.weathercode[i])}
+                      </div>
+                      <div className="text-lg font-black text-slate-900">
+                        {Math.round(weather.temperature_2m_max[i])}°
+                      </div>
+                      <div className="text-xs text-slate-400 font-bold">
+                        {Math.round(weather.temperature_2m_min[i])}°
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Nieuwssectie */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="p-6 border-b border-slate-100 bg-red-50/20 flex justify-between items-center">
+              <h2 className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                <Newspaper className="text-red-500" /> IOL Western Cape Nieuws
+              </h2>
+              <button onClick={fetchNews} className="p-2 hover:bg-white rounded-full transition-all text-slate-400 hover:text-red-500 border border-transparent hover:border-red-100">
+                <RefreshCw size={18} className={newsLoading ? "animate-spin" : ""} />
+              </button>
+            </div>
+            <div className="p-6">
+              {newsLoading ? (
+                <div className="space-y-4">
+                  {[1, 2, 3].map(i => (
+                    <div key={i} className="h-24 bg-slate-100 rounded-2xl animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {newsError && (
+                    <div className="bg-amber-50 text-amber-700 p-3 rounded-xl text-xs flex items-center gap-2 mb-2 font-medium">
+                      <Info size={14} /> {newsError}
+                    </div>
+                  )}
+                  {news.map((item, i) => (
+                    <div key={i} className="p-5 rounded-2xl border border-transparent hover:border-slate-100 hover:bg-slate-50 transition-all group cursor-default">
+                      <h3 className="font-extrabold text-slate-900 mb-2 group-hover:text-blue-600 transition-colors leading-tight text-lg">{item.title}</h3>
+                      <p className="text-sm text-slate-600 leading-relaxed font-medium">{item.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Zijbalk: Wisselkoers, Elektriciteit & Info */}
+        <section className="space-y-6">
+          {/* Wisselkoers Card */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6 transition-all hover:shadow-md">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                <Coins className="text-emerald-500" size={20} /> Wisselkoers
+              </h3>
+              <button onClick={fetchExchangeRate} className="text-slate-400 hover:text-emerald-500 transition-colors">
+                <RefreshCw size={14} className={rateLoading ? "animate-spin" : ""} />
+              </button>
+            </div>
+            {rateLoading ? (
+              <div className="h-12 flex items-center justify-center bg-slate-50 rounded-xl animate-pulse">
+                <Loader2 className="animate-spin text-slate-300" size={16} />
+              </div>
+            ) : rateError ? (
+              <p className="text-xs text-red-500 font-medium">{rateError}</p>
+            ) : (
+              <div className="flex items-center justify-between p-4 bg-emerald-50 rounded-2xl border border-emerald-100">
+                <div className="flex items-center gap-2">
+                  <span className="font-black text-slate-900">1 EUR</span>
+                  <ArrowRightLeft size={14} className="text-emerald-400" />
+                </div>
+                <div className="text-right">
+                  <span className="text-2xl font-black text-emerald-700">R {exchangeRate?.toFixed(2)}</span>
+                  <p className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider">Zuid-Afrikaanse Rand</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Elektriciteit Card */}
+          <div className="bg-slate-900 text-white rounded-3xl shadow-xl p-8 relative overflow-hidden group">
+            <Zap className="absolute -right-8 -top-8 text-yellow-500/10 group-hover:rotate-12 transition-transform duration-700" size={200} />
+            <h2 className="text-xl font-bold flex items-center gap-2 mb-8 relative z-10">
+              <Zap className="text-yellow-400 fill-yellow-400" /> Stroomtarief
+            </h2>
+            
+            <div className="space-y-8 relative z-10">
+              <div>
+                <p className="text-slate-500 text-[10px] mb-2 uppercase tracking-[0.2em] font-black">Huidig Blok (0-600 kWh)</p>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-5xl font-black text-yellow-400 tracking-tighter">R 3.91</span>
+                  <span className="text-slate-500 font-bold">/ kWh</span>
+                </div>
+                <div className="h-2 w-full bg-slate-800 rounded-full mt-6 overflow-hidden border border-slate-700">
+                   <div className="h-full w-1/3 bg-gradient-to-r from-yellow-600 to-yellow-400 rounded-full" />
+                </div>
+              </div>
+
+              <div className="space-y-4 pt-4 border-t border-slate-800">
+                <div className="flex justify-between items-center text-sm">
+                  <span className="text-slate-400 font-bold italic">Blok 2 (&gt;600 kWh)</span>
+                  <span className="font-black text-yellow-200">R 4.75</span>
+                </div>
+                <div className="flex justify-between items-center text-sm">
+                  <span className="text-slate-400 font-bold italic">Lage Waarde Huis</span>
+                  <span className="font-black text-green-400">R 3.44</span>
+                </div>
+              </div>
+
+              <div className="bg-blue-600/10 p-4 rounded-2xl flex gap-3 items-start border border-blue-500/20 backdrop-blur-sm">
+                <Info size={18} className="text-blue-400 shrink-0 mt-0.5" />
+                <p className="text-[11px] text-slate-300 leading-relaxed font-semibold">
+                  Tarieven 2025/26. In Kaapstad is de prijs gebaseerd op verbruik.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-8">
+            <h3 className="font-black text-slate-900 mb-6 flex items-center gap-2 uppercase text-xs tracking-widest">
+              Direct naar Bronnen
+            </h3>
+            <nav className="flex flex-col gap-3">
+              {[
+                { label: "IOL Western Cape", url: "https://iol.co.za/news/south-africa/western-cape/" },
+                { label: "News24 Cape", url: "https://www.news24.com/westerncape" },
+                { label: "EskomSePush status", url: "https://eskomsepush.com" }
+              ].map((link, idx) => (
+                <a 
+                  key={idx} 
+                  href={link.url} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between p-4 rounded-2xl bg-slate-50 hover:bg-blue-600 hover:text-white border border-slate-100 transition-all group font-bold text-sm"
+                >
+                  <span>{link.label}</span>
+                  <ExternalLink size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
+                </a>
+              ))}
+            </nav>
+          </div>
+        </section>
+
+      </main>
+
+      <footer className="max-w-6xl mx-auto mt-12 text-center text-[10px] text-slate-400 font-black uppercase tracking-[0.3em] pb-12 border-t border-slate-200 pt-8">
+        Live Dashboard • IOL, Open-Meteo & Gemini AI 
+      </footer>
+    </div>
+  );
+};
+
+export default App;
